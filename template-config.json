@@ -6,7 +6,7 @@
       "name": "DomainMOD",
       "build": {},
       "source": {
-        "image": "ghcr.io/two-workspaces/domainmod:af49778"
+        "image": "ghcr.io/two-workspaces/domainmod:5128d1d"
       },
       "deploy": {
         "startCommand": null,
