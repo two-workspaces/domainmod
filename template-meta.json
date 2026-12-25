@@ -3,5 +3,6 @@
   "short_name": "DomainMOD",
   "description": "Domain, hosting and SSL certificate manager with renewal reminders",
   "category": "Other",
-  "image": "https://raw.githubusercontent.com/two-workspaces/domainmod/main/icon.svg"
+  "image": "https://raw.githubusercontent.com/two-workspaces/domainmod/main/icon.svg",
+  "id": "d8f53240-f186-4458-ae7f-7faa6e062988"
 }

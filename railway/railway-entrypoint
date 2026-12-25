@@ -65,7 +65,10 @@ chmod 0700 $data/sessions $data/railway
 chmod 0750 $data
 # DomainMOD looks for its own index.php there before it trusts the folder.
 cp /usr/local/share/railway/temp/index.php /usr/local/share/railway/temp/.htaccess $data/temp/
-printf 'session.save_path = %s/sessions\n' "$data" >/usr/local/etc/php/conf.d/zz-railway.ini
+# The image takes uploads up to 2 MB, less than DomainMOD's own backup of about 1,300 domains,
+# which could then not be restored.
+printf 'session.save_path = %s/sessions\nupload_max_filesize = 64M\npost_max_size = 65M\nexpose_php = Off\n' "$data" \
+	>/usr/local/etc/php/conf.d/zz-railway.ini
 
 # On a first deploy MariaDB may still be starting. Credentials the server refuses get a page
 # that stays until the variables are fixed.
