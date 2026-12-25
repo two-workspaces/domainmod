@@ -1,0 +1,181 @@
+#!/bin/bash
+# Start script for DomainMOD on Railway: prepares the volume, checks the variables and the
+# database, installs or upgrades DomainMOD before anyone can reach it, then serves. Anything
+# that would crash-loop shows a page saying what to fix, and the deploy stays up.
+set -uo pipefail
+log() { echo "railway: $*"; }
+esc() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
+as_app() { setpriv --reuid=domainmod --regid=domainmod --init-groups env HOME=/tmp "$@"; }
+setup() { as_app php /usr/local/share/railway/setup.php "$@" 2>&1; }
+
+app=/var/www/html
+data=/data
+page=
+placeholder() { stop_page; NOTICE_PENDING=1 railway-notice "$@" & page=$!; }
+stop_page() {
+	[ -n "$page" ] || return 0
+	kill "$page" 2>/dev/null
+	wait "$page" 2>/dev/null
+	page=
+	sleep 0.5 # the port must be free before anything else binds it
+}
+notice() { stop_page; exec railway-notice "$@"; }
+
+# Railway flattens the image layers, which can bring back the mpm_event links the PHP image
+# deleted, and Apache then refuses to start: "AH00534: More than one MPM loaded".
+rm -f /etc/apache2/mods-enabled/mpm_event.* /etc/apache2/mods-enabled/mpm_worker.*
+
+case "${PORT:-}" in '' | *[!0-9]*) export PORT=80 ;; esac
+sed -i "s/^Listen 80$/Listen $PORT/" /etc/apache2/ports.conf
+sed -i "s/<VirtualHost \*:80>/<VirtualHost *:$PORT>/" /etc/apache2/sites-available/000-default.conf
+
+if ! awk -v d="$data" '$2 == d { found = 1 } END { exit !found }' /proc/self/mounts; then
+	notice "Attach a volume at $data" "DomainMOD keeps sign-ins and the progress of a database restore in <code>$data</code>, and this service has no volume there. Attach one with the mount path <code>$data</code> and redeploy."
+fi
+
+# config.inc.php is written with sed, so these go in only when they can't break it.
+for v in DOMAINMOD_DATABASE_HOST DOMAINMOD_DATABASE DOMAINMOD_USER DOMAINMOD_PASSWORD; do
+	val=${!v:-}
+	if ! [[ $val =~ ^[A-Za-z0-9._-]+$ ]]; then
+		notice "Fix $v" "The service variable <b>$v</b> is empty or has characters other than letters, digits, dots, dashes and underscores. The template takes it from the MariaDB service, for example <code>\${{MariaDB.MARIADB_PASSWORD}}</code>. Set it back and redeploy."
+	fi
+done
+if [ ${#DOMAINMOD_SECRET_KEY} -lt 32 ] 2>/dev/null || [ -z "${DOMAINMOD_SECRET_KEY:-}" ]; then
+	notice "Set DOMAINMOD_SECRET_KEY" "The service variable <b>DOMAINMOD_SECRET_KEY</b> is empty or shorter than 32 characters. It encrypts saved registrar keys, passwords and two-factor secrets. Use the value the template generated: with another one, what is already saved can't be read."
+fi
+
+export ADMIN_USERNAME=${ADMIN_USERNAME:-admin} ADMIN_EMAIL=${ADMIN_EMAIL:-admin@example.com}
+export DEFAULT_CURRENCY=${DEFAULT_CURRENCY:-USD} DEFAULT_TIME_ZONE=${DEFAULT_TIME_ZONE:-Etc/UTC}
+ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
+if ! [[ $ADMIN_USERNAME =~ ^[A-Za-z0-9._@+-]{1,30}$ ]]; then
+	notice "Fix ADMIN_USERNAME" "The service variable <b>ADMIN_USERNAME</b> can have up to 30 letters, digits and the characters <code>. _ @ + -</code>. Change it and redeploy."
+fi
+if ! [[ $ADMIN_EMAIL =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]] || [ ${#ADMIN_EMAIL} -gt 100 ]; then
+	notice "Fix ADMIN_EMAIL" "The service variable <b>ADMIN_EMAIL</b> (<code>$(esc "$ADMIN_EMAIL")</code>) is not an email address. Change it and redeploy."
+fi
+bytes=$(printf '%s' "$ADMIN_PASSWORD" | wc -c)
+if [ "$bytes" -lt 12 ] || [ "$bytes" -gt 72 ]; then
+	notice "Set ADMIN_PASSWORD" "The service variable <b>ADMIN_PASSWORD</b> must be 12 to 72 characters long. It is the password of the administrator <code>$(esc "$ADMIN_USERNAME")</code>. Set a long one and redeploy."
+fi
+export ADMIN_PASSWORD
+
+mkdir -p $data/temp $data/sessions $data/railway
+chown domainmod:domainmod $data $data/temp $data/sessions $data/railway
+chmod 0700 $data/sessions $data/railway
+chmod 0750 $data
+# DomainMOD looks for its own index.php there before it trusts the folder.
+cp /usr/local/share/railway/temp/index.php /usr/local/share/railway/temp/.htaccess $data/temp/
+printf 'session.save_path = %s/sessions\n' "$data" >/usr/local/etc/php/conf.d/zz-railway.ini
+
+# On a first deploy MariaDB may still be starting. Credentials the server refuses get a page
+# that stays until the variables are fixed.
+i=0
+while :; do
+	state=$(setup check)
+	rc=$?
+	[ $rc = 0 ] && break
+	if [ $rc = 2 ]; then
+		notice "The database refused the sign-in" "MariaDB at <code>$(esc "$DOMAINMOD_DATABASE_HOST")</code> answered: <code>$(esc "$state")</code>. Check <b>DOMAINMOD_USER</b>, <b>DOMAINMOD_PASSWORD</b> and <b>DOMAINMOD_DATABASE</b> against the MariaDB service's variables, then redeploy."
+	fi
+	[ $((i % 12)) = 0 ] && log "waiting for the database at $DOMAINMOD_DATABASE_HOST: $state"
+	if [ $i = 2 ]; then
+		placeholder "Waiting for the database" "MariaDB at <code>$(esc "$DOMAINMOD_DATABASE_HOST")</code> doesn't answer yet. On a first deploy this takes a minute. If it lasts, check that the MariaDB service is running and that <b>DOMAINMOD_DATABASE_HOST</b> is its private address. This page reloads itself.<script>setTimeout(()=>location.reload(),15000)</script>"
+	fi
+	i=$((i + 1))
+	sleep 5
+done
+
+# The image's entrypoint writes config.inc.php from the variables. It also starts cron with
+# every variable copied to a world-readable file, so both are undone: the loop at the end of
+# this script runs the scheduled tasks and logs their failures.
+if ! out=$(env -u ADMIN_PASSWORD bash /usr/local/bin/entrypoint.sh true 2>&1); then
+	notice "Could not write the configuration" "The image's entrypoint stopped: <code>$(esc "$out")</code>."
+fi
+service cron stop >/dev/null 2>&1
+: >/etc/environment
+chown -R domainmod:domainmod $data/temp
+
+if [ "$state" = partial ]; then
+	log "the last install was cut off: starting it over"
+	if ! out=$(setup clear); then
+		notice "The database isn't ready for DomainMOD" "$(esc "$out")"
+	fi
+	state=empty
+fi
+if [ "$state" = empty ]; then
+	[ -n "$page" ] || placeholder "Installing DomainMOD" "This takes less than a minute. This page reloads itself.<script>setTimeout(()=>location.reload(),10000)</script>"
+	log "first start: installing DomainMOD"
+	as_app php -d max_execution_time=0 -S 127.0.0.1:18080 -t $app >/tmp/install.log 2>&1 &
+	server=$!
+	sleep 1
+	out=$(RAILWAY_INSTALL_URL=http://127.0.0.1:18080 setup install)
+	rc=$?
+	kill $server 2>/dev/null
+	wait $server 2>/dev/null
+	if [ $rc != 0 ]; then
+		grep -vE 'Accepted|Closing|\[(200|302)\]' /tmp/install.log | tail -n 20
+		hint=
+		[ $rc = 4 ] && hint=" Set <b>DEFAULT_CURRENCY</b> to a code such as <code>EUR</code> and <b>DEFAULT_TIME_ZONE</b> to a name such as <code>Europe/Paris</code>."
+		notice "DomainMOD could not be installed" "$(esc "$out")$hint Fix the cause and redeploy: the install starts over."
+	fi
+	rm -f /tmp/install.log
+	log "installed; sign in as $ADMIN_USERNAME with ADMIN_PASSWORD"
+else
+	want=$(tr -d '[:space:]' <$app/version.txt)
+	have=${state#installed }
+	if [ "$have" != "$want" ]; then
+		if [ "$(printf '%s\n%s\n' "$have" "$want" | sort -V | tail -n 1)" = "$have" ]; then
+			notice "This DomainMOD is older than its database" "The database is at version $(esc "$have") and this image is $(esc "$want"). Deploy an image of version $(esc "$have") or newer."
+		fi
+		[ -n "$page" ] || placeholder "Upgrading the database" "This page reloads itself.<script>setTimeout(()=>location.reload(),10000)</script>"
+		log "upgrading the database from $have to $want"
+		(cd $app && as_app php -d max_execution_time=0 update.php) 2>&1 | tail -n 20
+		state=$(setup check)
+		# DomainMOD opens either way: it holds its tasks back and offers the upgrade to an administrator.
+		[ "$state" = "installed $want" ] || log "the upgrade did not finish ($state); sign in as an administrator to run it"
+	fi
+	out=$(setup password)
+	[ -z "$out" ] || log "$out"
+fi
+unset ADMIN_PASSWORD DOMAINMOD_PASSWORD DOMAINMOD_SECRET_KEY DOMAINMOD_PREVIOUS_SECRET_KEY
+
+# Memory this service may use, in MB. A Railway replica that runs as a VM has no cgroup limit
+# on some boots and starts with about half its limit as RAM, so anything small counts as 0.5 GB.
+limit=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo max)
+if [[ $limit =~ ^[0-9]+$ ]] && [ "$limit" -lt $((1 << 40)) ]; then
+	mem=$((limit / 1048576))
+else
+	mem=$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo)
+	[ "$mem" -ge 900 ] || mem=476
+fi
+workers=$(((mem - 120) / 45))
+workers=${APACHE_WORKERS:-$((workers < 4 ? 4 : workers > 40 ? 40 : workers))}
+[[ $workers =~ ^[1-9][0-9]*$ ]] || workers=8
+printf 'ServerLimit %s\nMaxRequestWorkers %s\nStartServers 2\nMinSpareServers 1\nMaxSpareServers 4\nMaxConnectionsPerChild 500\n' \
+	"$workers" "$workers" >/etc/apache2/conf-enabled/zz-workers.conf
+
+stop_page
+child=
+tasks=
+stop() {
+	[ -n "$tasks" ] && kill "$tasks" 2>/dev/null
+	[ -n "$child" ] && kill -WINCH "$child" 2>/dev/null && wait "$child"
+	exit 0
+}
+trap stop TERM INT
+apache2-foreground &
+child=$!
+log "DomainMOD $(cat $app/version.txt) is up with $workers Apache workers ($mem MB)"
+
+# DomainMOD's Task Scheduler, every 10 minutes on the clock as upstream's cron has it.
+(
+	while :; do
+		sleep $((600 - $(date +%s) % 600))
+		out=$(cd $app && as_app php -q cron.php 2>&1 >/dev/null) || log "scheduled tasks reported a failure: $(printf '%s' "$out" | tail -n 3)"
+	done
+) &
+tasks=$!
+
+wait "$child"
+log "Apache stopped"
+exit 1
