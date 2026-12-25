@@ -1,0 +1,161 @@
+{
+  "buckets": {},
+  "services": {
+    "767a6f61-de6c-450e-8795-781165673974": {
+      "icon": "https://raw.githubusercontent.com/two-workspaces/domainmod/main/icon.svg",
+      "name": "DomainMOD",
+      "build": {},
+      "source": {
+        "image": "ghcr.io/two-workspaces/domainmod:SHA"
+      },
+      "deploy": {
+        "startCommand": null,
+        "healthcheckPath": "/manifest.php",
+        "restartPolicyType": "ON_FAILURE",
+        "restartPolicyMaxRetries": 10,
+        "requiredMountPath": "/data"
+      },
+      "volumeMounts": {
+        "89391676-f23d-475a-88b9-836c1ef93419": {
+          "mountPath": "/data"
+        }
+      },
+      "networking": {
+        "serviceDomains": {
+          "<hasDomain>:80": {
+            "port": 80
+          }
+        },
+        "tcpProxies": {}
+      },
+      "variables": {
+        "ADMIN_USERNAME": {
+          "defaultValue": "admin",
+          "description": "Your sign-in name. Better one others won't guess: ten wrong passwords lock a name for 15 minutes. Read once, at install.",
+          "isOptional": false
+        },
+        "ADMIN_PASSWORD": {
+          "defaultValue": "${{secret(24, \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\")}}",
+          "description": "Generated password for the first sign-in (12 to 72 characters). Changing it here and redeploying resets a lost password.",
+          "isOptional": false
+        },
+        "ADMIN_EMAIL": {
+          "defaultValue": "admin@example.com",
+          "description": "Your email address, for renewal reminders. Read once, at install; change it in DomainMOD afterwards.",
+          "isOptional": false
+        },
+        "DEFAULT_CURRENCY": {
+          "defaultValue": "USD",
+          "description": "Currency for cost reports, as a code such as EUR. Read once, at install.",
+          "isOptional": false
+        },
+        "DEFAULT_TIME_ZONE": {
+          "defaultValue": "Etc/UTC",
+          "description": "Time zone, such as Europe/Paris. Read once, at install.",
+          "isOptional": false
+        },
+        "DOMAINMOD_SECRET_KEY": {
+          "defaultValue": "${{secret(64, \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\")}}",
+          "description": "Generated key that encrypts saved registrar keys, passwords and two-factor secrets. Keep a copy and don't change it.",
+          "isOptional": false
+        },
+        "DOMAINMOD_DATABASE_HOST": {
+          "defaultValue": "${{MariaDB.RAILWAY_PRIVATE_DOMAIN}}",
+          "description": "MariaDB on the private network; leave as is.",
+          "isOptional": false
+        },
+        "DOMAINMOD_DATABASE": {
+          "defaultValue": "${{MariaDB.MARIADB_DATABASE}}",
+          "description": "Database name from MariaDB; leave as is.",
+          "isOptional": false
+        },
+        "DOMAINMOD_USER": {
+          "defaultValue": "${{MariaDB.MARIADB_USER}}",
+          "description": "Database user from MariaDB; leave as is.",
+          "isOptional": false
+        },
+        "DOMAINMOD_PASSWORD": {
+          "defaultValue": "${{MariaDB.MARIADB_PASSWORD}}",
+          "description": "Database password from MariaDB; leave as is.",
+          "isOptional": false
+        },
+        "PORT": {
+          "defaultValue": "80",
+          "description": "Port Apache listens on; the public domain uses it. Leave as is.",
+          "isOptional": false
+        },
+        "RAILWAY_HEALTHCHECK_TIMEOUT_SEC": {
+          "defaultValue": "600",
+          "description": "Time for the first start to wait for MariaDB and install.",
+          "isOptional": false
+        },
+        "RAILWAY_DEPLOYMENT_DRAINING_SECONDS": {
+          "defaultValue": "30",
+          "description": "Time to finish open requests before a redeploy.",
+          "isOptional": false
+        }
+      }
+    },
+    "b8e6b855-c75c-4fa0-bdbe-12b77f59952c": {
+      "icon": "https://raw.githubusercontent.com/docker-library/docs/master/mariadb/logo.png",
+      "name": "MariaDB",
+      "build": {},
+      "source": {
+        "image": "mariadb:11.8.10"
+      },
+      "deploy": {
+        "startCommand": "docker-entrypoint.sh mariadbd --datadir=/var/lib/mysql/data --innodb-buffer-pool-size=64M --max-connections=100 --key-buffer-size=8M --performance-schema=OFF",
+        "healthcheckPath": null,
+        "restartPolicyType": "ON_FAILURE",
+        "restartPolicyMaxRetries": 10,
+        "requiredMountPath": "/var/lib/mysql"
+      },
+      "volumeMounts": {
+        "157ac61e-bb7c-4735-a8e2-98b45d6f48e2": {
+          "mountPath": "/var/lib/mysql"
+        }
+      },
+      "networking": {
+        "serviceDomains": {},
+        "tcpProxies": {}
+      },
+      "variables": {
+        "MARIADB_DATABASE": {
+          "defaultValue": "domainmod",
+          "description": "Database name; leave as is.",
+          "isOptional": false
+        },
+        "MARIADB_USER": {
+          "defaultValue": "domainmod",
+          "description": "Database user for DomainMOD; leave as is.",
+          "isOptional": false
+        },
+        "MARIADB_PASSWORD": {
+          "defaultValue": "${{secret(32, \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\")}}",
+          "description": "Generated database password. Set when the volume is empty; changing it here later doesn't change the database.",
+          "isOptional": false
+        },
+        "MARIADB_ROOT_PASSWORD": {
+          "defaultValue": "${{secret(32, \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\")}}",
+          "description": "Generated database administrator password.",
+          "isOptional": false
+        },
+        "MARIADB_ROOT_HOST": {
+          "defaultValue": "localhost",
+          "description": "The database administrator can sign in only from inside this service.",
+          "isOptional": false
+        },
+        "MARIADB_AUTO_UPGRADE": {
+          "defaultValue": "1",
+          "description": "Upgrades the system tables after a MariaDB version change.",
+          "isOptional": false
+        },
+        "RAILWAY_DEPLOYMENT_DRAINING_SECONDS": {
+          "defaultValue": "60",
+          "description": "Time for MariaDB to shut down cleanly.",
+          "isOptional": false
+        }
+      }
+    }
+  }
+}

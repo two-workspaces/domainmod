@@ -1,0 +1,7 @@
+{
+  "name": "DomainMOD",
+  "short_name": "DomainMOD",
+  "description": "Domain, hosting and SSL certificate manager with renewal reminders",
+  "category": "Other",
+  "image": "https://raw.githubusercontent.com/two-workspaces/domainmod/main/icon.svg"
+}

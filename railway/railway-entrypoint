@@ -70,6 +70,7 @@ printf 'session.save_path = %s/sessions\n' "$data" >/usr/local/etc/php/conf.d/zz
 # On a first deploy MariaDB may still be starting. Credentials the server refuses get a page
 # that stays until the variables are fixed.
 i=0
+waiting="MariaDB at <code>$(esc "$DOMAINMOD_DATABASE_HOST")</code> doesn't answer yet. On a first deploy this takes a minute. If it lasts, check that the MariaDB service is running and that <b>DOMAINMOD_DATABASE_HOST</b> is its private address. DomainMOD starts by itself once MariaDB answers.<script>setTimeout(()=>location.reload(),15000)</script>"
 while :; do
 	state=$(setup check)
 	rc=$?
@@ -78,8 +79,13 @@ while :; do
 		notice "The database refused the sign-in" "MariaDB at <code>$(esc "$DOMAINMOD_DATABASE_HOST")</code> answered: <code>$(esc "$state")</code>. Check <b>DOMAINMOD_USER</b>, <b>DOMAINMOD_PASSWORD</b> and <b>DOMAINMOD_DATABASE</b> against the MariaDB service's variables, then redeploy."
 	fi
 	[ $((i % 12)) = 0 ] && log "waiting for the database at $DOMAINMOD_DATABASE_HOST: $state"
-	if [ $i = 2 ]; then
-		placeholder "Waiting for the database" "MariaDB at <code>$(esc "$DOMAINMOD_DATABASE_HOST")</code> doesn't answer yet. On a first deploy this takes a minute. If it lasts, check that the MariaDB service is running and that <b>DOMAINMOD_DATABASE_HOST</b> is its private address. This page reloads itself.<script>setTimeout(()=>location.reload(),15000)</script>"
+	[ $i = 2 ] && placeholder "Waiting for the database" "$waiting"
+	# Railway shows only a deploy that passes its health check, so before the check gives up
+	# the page starts passing it: otherwise nobody would ever see what is wrong.
+	if [ $SECONDS -gt "${DATABASE_WAIT_SECONDS:-420}" ] && [ -e /tmp/railway-notice/pending ]; then
+		stop_page
+		railway-notice "Waiting for the database" "$waiting" &
+		page=$!
 	fi
 	i=$((i + 1))
 	sleep 5
